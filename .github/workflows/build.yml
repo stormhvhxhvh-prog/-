@@ -1,0 +1,39 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Unpack project
+        run: |
+          if [ ! -f celestial-project.zip ]; then
+            echo "::error::celestial-project.zip not found in repo root"
+            find . -not -path "./.git/*" -type f | head -30
+            exit 1
+          fi
+          mkdir proj
+          unzip -q celestial-project.zip -d proj
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build APK
+        working-directory: proj
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Celestial-Recode-1.24
+          path: proj/app/build/outputs/apk/release/*.apk

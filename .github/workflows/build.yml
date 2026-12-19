@@ -2,38 +2,75 @@ name: Build APK
 
 on:
   push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Unpack project
-        run: |
-          if [ ! -f celestial-project.zip ]; then
-            echo "::error::celestial-project.zip not found in repo root"
-            find . -not -path "./.git/*" -type f | head -30
-            exit 1
-          fi
-          mkdir proj
-          unzip -q celestial-project.zip -d proj
-
-      - uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      # В проекте нет gradlew, поэтому Gradle ставится отдельно.
+      # AGP 8.7.3 требует Gradle не ниже 8.9.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: "8.10.2"
 
-      - name: Build APK
-        working-directory: proj
-        run: gradle assembleRelease --no-daemon --stacktrace
+      - name: Build release APK
+        run: gradle :app:assembleRelease --stacktrace
 
-      - uses: actions/upload-artifact@v4
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/CelestialRecode-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/CelestialRecode-debug.apk
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
         with:
-          name: Celestial-Recode-1.24
-          path: proj/app/build/outputs/apk/release/*.apk
+          name: CelestialRecode-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+  release:
+    # Публикация релиза при пуше тега вида v1.24
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: CelestialRecode-apk
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/CelestialRecode-release.apk
+          generate_release_notes: true

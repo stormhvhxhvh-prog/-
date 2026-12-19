@@ -22,14 +22,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Ищем папку с проектом (где лежит settings.gradle.kts), даже если он не в корне.
+      # Ищем папку с проектом (где лежит settings.gradle.kts).
+      # Если проекта в репозитории нет, но лежит zip, то распаковываем его.
       - name: Find project directory
         id: find
         run: |
-          f=$(find . -maxdepth 4 \( -name settings.gradle.kts -o -name settings.gradle \) -not -path '*/node_modules/*' | head -n1)
+          find_settings() {
+            find "$1" -maxdepth 4 \( -name settings.gradle.kts -o -name settings.gradle \) \
+              -not -path '*/node_modules/*' | head -n1
+          }
+          f=$(find_settings .)
           if [ -z "$f" ]; then
-            echo "::error::settings.gradle.kts не найден в репозитории. Файлы проекта не загружены (возможно, загружен только zip)."
-            echo "Содержимое репозитория:"
+            zip=$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -n1)
+            if [ -n "$zip" ]; then
+              echo "Распаковываю: $zip"
+              mkdir -p _src
+              unzip -q -o "$zip" -d _src
+              f=$(find_settings _src)
+            fi
+          fi
+          if [ -z "$f" ]; then
+            echo "::error::settings.gradle.kts не найден ни в репозитории, ни в zip."
             find . -maxdepth 3 -not -path './.git/*' | sort | head -100
             exit 1
           fi

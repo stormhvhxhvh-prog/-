@@ -1,0 +1,964 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Create project
+        run: |
+          mkdir -p "proj/"
+          cat > "proj/settings.gradle.kts" <<'ENDOFFILE'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "CelestialRecode"
+          include(":app")
+          ENDOFFILE
+          mkdir -p "proj/"
+          cat > "proj/build.gradle.kts" <<'ENDOFFILE'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          ENDOFFILE
+          mkdir -p "proj/"
+          cat > "proj/gradle.properties" <<'ENDOFFILE'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          ENDOFFILE
+          mkdir -p "proj/app"
+          cat > "proj/app/build.gradle.kts" <<'ENDOFFILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.celestial.recode"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.celestial.recode"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 124
+                  versionName = "1.24"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      signingConfig = signingConfigs.getByName("debug")
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+
+          dependencies {
+              implementation("androidx.webkit:webkit:1.12.1")
+          }
+          ENDOFFILE
+          mkdir -p "proj/app/src/main"
+          cat > "proj/app/src/main/AndroidManifest.xml" <<'ENDOFFILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Celestial Recode"
+                  android:icon="@mipmap/ic_launcher"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".BrowserActivity"
+                      android:exported="false"
+                      android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density" />
+
+              </application>
+          </manifest>
+          ENDOFFILE
+          mkdir -p "proj/app/src/main/res/mipmap-anydpi-v26"
+          cat > "proj/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml" <<'ENDOFFILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@android:color/black" />
+              <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+          </adaptive-icon>
+          ENDOFFILE
+          mkdir -p "proj/app/src/main/assets"
+          cat > "proj/app/src/main/assets/celestial_shim.js" <<'ENDOFFILE'
+          // Celestial Recode: эмуляция chrome.* API расширения внутри WebView.
+          (function () {
+            if (window.__celShim) return;
+            window.__celShim = true;
+
+            function B() { return window.CelBridge; }
+            function parse(s) { try { return JSON.parse(s); } catch (e) { return {}; } }
+
+            function norm(keys) {
+              if (keys === null || keys === undefined) return { list: null, defs: {} };
+              if (typeof keys === 'string') return { list: [keys], defs: {} };
+              if (Array.isArray(keys)) return { list: keys, defs: {} };
+              return { list: Object.keys(keys), defs: keys };
+            }
+
+            function doGet(keys) {
+              var n = norm(keys);
+              var data = parse(B().get(n.list === null ? 'null' : JSON.stringify(n.list)));
+              var out = {};
+              var names = n.list === null ? Object.keys(data) : n.list;
+              names.forEach(function (k) {
+                if (Object.prototype.hasOwnProperty.call(data, k)) out[k] = data[k];
+                else if (Object.prototype.hasOwnProperty.call(n.defs, k)) out[k] = n.defs[k];
+              });
+              return out;
+            }
+
+            function doSet(items) {
+              Object.keys(items || {}).forEach(function (k) {
+                var v = items[k];
+                if (v === undefined) return;
+                B().set(k, JSON.stringify(v));
+              });
+            }
+
+            function doRemove(keys) {
+              B().remove(JSON.stringify(Array.isArray(keys) ? keys : [keys]));
+            }
+
+            // Поддержка и callback, и Promise, как в настоящем chrome.storage.
+            function wrap(fn) {
+              return function () {
+                var args = Array.prototype.slice.call(arguments);
+                var cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+                var result, err = null;
+                try { result = fn.apply(null, args); } catch (e) { err = e; }
+                if (cb) {
+                  if (!err) setTimeout(function () { cb(result); }, 0);
+                  return undefined;
+                }
+                return err ? Promise.reject(err) : Promise.resolve(result);
+              };
+            }
+
+            var listeners = [];
+            var c = window.chrome || {};
+            try { window.chrome = c; } catch (e) {}
+
+            c.storage = {
+              local: { get: wrap(doGet), set: wrap(doSet), remove: wrap(doRemove) },
+              onChanged: { addListener: function () {}, removeListener: function () {} }
+            };
+
+            c.runtime = {
+              id: 'celestial-recode-app',
+              getURL: function (p) {
+                return location.origin + '/__celestial__/' + String(p).replace(/^\/+/, '');
+              },
+              sendMessage: function (msg, cb) {
+                try { B().message(JSON.stringify(msg)); } catch (e) {}
+                if (typeof cb === 'function') setTimeout(cb, 0);
+                return Promise.resolve();
+              },
+              onMessage: {
+                addListener: function (f) { listeners.push(f); },
+                removeListener: function (f) { listeners = listeners.filter(function (x) { return x !== f; }); }
+              }
+            };
+
+            // Вызывается кнопкой меню приложения (аналог клика по иконке расширения).
+            window.__celToggle = function () {
+              listeners.forEach(function (f) {
+                try { f({ type: 'toggle' }, {}, function () {}); } catch (e) {}
+              });
+            };
+          })();
+          ENDOFFILE
+          mkdir -p "proj/app/src/main/java/com/celestial/recode"
+          cat > "proj/app/src/main/java/com/celestial/recode/MainActivity.kt" <<'ENDOFFILE'
+          package com.celestial.recode
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.inputmethod.EditorInfo
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Space
+          import android.widget.TextView
+          import android.widget.Toast
+          import kotlin.random.Random
+
+          class MainActivity : Activity() {
+
+              companion object {
+                  const val KEY = "free"
+                  const val VERSION = "1.24"
+                  const val SAVE_EXTENSION = 101
+                  val SITES = listOf(
+                      "pixuniverse.fun" to "PixUniverse",
+                      "pixelplanet.fun" to "PixelPlanet",
+                      "pixmap.fun" to "PixMap",
+                      "pixelya.fun" to "Pixelya"
+                  )
+              }
+
+              private lateinit var root: LinearLayout
+
+              // Моноширинный шрифт в стиле Termux
+              private val mono: Typeface = Typeface.MONOSPACE
+              private val monoBold: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+
+              private val prefs by lazy { getSharedPreferences("celestial", Context.MODE_PRIVATE) }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = Color.BLACK
+                  window.navigationBarColor = Color.BLACK
+
+                  // Ключ запоминается: если вход уже выполнен, сразу открываем меню.
+                  if (prefs.getBoolean("auth", false)) showDashboard(0) else showLogin()
+              }
+
+              private fun bg(fill: String, border: String = "#292929"): GradientDrawable {
+                  val d = GradientDrawable()
+                  d.setColor(Color.parseColor(fill))
+                  d.cornerRadius = dp(16).toFloat()
+                  d.setStroke(dp(1), Color.parseColor(border))
+                  return d
+              }
+
+              private fun createScreen(tab: Int = -1) {
+                  val scroll = ScrollView(this)
+                  scroll.setBackgroundColor(Color.BLACK)
+                  scroll.isFillViewport = true
+
+                  root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.gravity = Gravity.CENTER
+                  root.setPadding(dp(26), dp(36), dp(26), dp(36))
+                  scroll.addView(root)
+
+                  val page = LinearLayout(this)
+                  page.orientation = LinearLayout.VERTICAL
+                  page.setBackgroundColor(Color.BLACK)
+                  page.addView(
+                      scroll,
+                      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+                  )
+                  if (tab >= 0) {
+                      page.addView(
+                          tabBar(tab),
+                          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56))
+                      )
+                  }
+                  setContentView(page)
+
+                  root.alpha = 0f
+                  root.animate().alpha(1f).setDuration(450).start()
+              }
+
+              private fun tabBar(active: Int): LinearLayout {
+                  val bar = LinearLayout(this)
+                  bar.orientation = LinearLayout.HORIZONTAL
+                  bar.setBackgroundColor(Color.parseColor("#101010"))
+                  val names = listOf("HOME", "INJECT")
+                  for (i in names.indices) {
+                      val t = TextView(this)
+                      t.text = names[i]
+                      t.textSize = 13f
+                      t.gravity = Gravity.CENTER
+                      t.typeface = monoBold
+                      t.setTextColor(Color.parseColor(if (i == active) "#FFFFFF" else "#707070"))
+                      t.setOnClickListener { if (i != active) showDashboard(i) }
+                      bar.addView(
+                          t,
+                          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                      )
+                  }
+                  return bar
+              }
+
+              private fun space(size: Int) {
+                  root.addView(Space(this), LinearLayout.LayoutParams(1, dp(size)))
+              }
+
+              private fun label(value: String, size: Float, color: String = "#FFFFFF", bold: Boolean = false): TextView {
+                  val t = TextView(this)
+                  t.text = value
+                  t.textSize = size
+                  t.gravity = Gravity.CENTER
+                  t.typeface = if (bold) monoBold else mono
+                  t.setTextColor(Color.parseColor(color))
+                  root.addView(t)
+                  return t
+              }
+
+              private fun button(title: String, primary: Boolean = false, action: () -> Unit) {
+                  val btn = Button(this)
+                  btn.text = title
+                  btn.textSize = 14f
+                  btn.letterSpacing = 0.06f
+                  btn.gravity = Gravity.CENTER
+                  btn.transformationMethod = null
+                  btn.stateListAnimator = null
+                  btn.typeface = monoBold
+                  btn.setTextColor(if (primary) Color.BLACK else Color.WHITE)
+                  btn.background = if (primary) bg("#FFFFFF", "#FFFFFF") else bg("#101010")
+                  btn.setOnClickListener { action() }
+                  root.addView(
+                      btn,
+                      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56))
+                  )
+              }
+
+              private fun logo() {
+                  val image = ImageView(this)
+                  image.setImageResource(R.drawable.celestial_logo)
+                  image.scaleType = ImageView.ScaleType.FIT_CENTER
+                  root.addView(image, LinearLayout.LayoutParams(dp(105), dp(105)))
+              }
+
+              /** UID от 1 до 1000 выдаётся один раз при регистрации и сохраняется. */
+              private fun ensureUid(): Int {
+                  val saved = prefs.getInt("uid", 0)
+                  if (saved in 1..1000) return saved
+                  val n = Random.nextInt(1, 1001)
+                  prefs.edit().putInt("uid", n).apply()
+                  return n
+              }
+
+              private fun showLogin() {
+                  createScreen()
+                  logo()
+                  space(22)
+                  label("CELESTIAL RECODE", 22f, bold = true)
+                  label("v$VERSION", 13f, "#909090")
+                  space(8)
+                  label("celestial@recode:~\$ login", 12f, "#909090")
+                  space(34)
+                  label("ACCESS KEY", 13f, "#AAAAAA", true)
+                  space(14)
+
+                  val input = EditText(this)
+                  input.hint = "Enter your key..."
+                  input.setHintTextColor(Color.parseColor("#707070"))
+                  input.setTextColor(Color.WHITE)
+                  input.textSize = 16f
+                  input.typeface = mono
+                  input.gravity = Gravity.CENTER
+                  input.isSingleLine = true
+                  input.imeOptions = EditorInfo.IME_ACTION_DONE
+                  input.background = bg("#141414")
+                  root.addView(
+                      input,
+                      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56))
+                  )
+
+                  space(12)
+                  val status = label("", 13f, "#AAAAAA")
+                  space(12)
+
+                  fun login() {
+                      if (input.text.toString().trim() == KEY) {
+                          val firstTime = prefs.getInt("uid", 0) == 0
+                          val uid = ensureUid()
+                          prefs.edit().putBoolean("auth", true).apply()
+                          if (firstTime) {
+                              AlertDialog.Builder(this)
+                                  .setTitle("Registration complete")
+                                  .setMessage("Access granted.\n\nYour UID: #$uid")
+                                  .setCancelable(false)
+                                  .setPositiveButton("OK") { _, _ -> showDashboard(0) }
+                                  .show()
+                          } else {
+                              message("Access granted")
+                              showDashboard(0)
+                          }
+                      } else {
+                          status.text = "Invalid key"
+                          input.animate().translationX(12f).setDuration(70).withEndAction {
+                              input.animate().translationX(0f).setDuration(100).start()
+                          }.start()
+                      }
+                  }
+
+                  button("LOGIN", true) { login() }
+
+                  input.setOnEditorActionListener { _, action, _ ->
+                      if (action == EditorInfo.IME_ACTION_DONE) {
+                          login()
+                          true
+                      } else {
+                          false
+                      }
+                  }
+
+                  space(48)
+                  label("CELESTIAL SOFTWARE", 11f, "#666666")
+              }
+
+              private fun showDashboard(tab: Int) {
+                  createScreen(tab)
+                  if (tab == 0) homeTab() else injectTab()
+              }
+
+              private fun homeTab() {
+                  val uid = ensureUid()
+
+                  logo()
+                  space(18)
+                  label("CELESTIAL RECODE", 22f, bold = true)
+                  label("Version $VERSION", 13f, "#909090")
+                  space(10)
+                  label("Welcome, UID #$uid", 15f)
+                  label("Access granted", 12f, "#909090")
+                  space(24)
+
+                  val card = TextView(this)
+                  card.text = "UID        #$uid\nLicense    FREE\nEngine     Built-in\nStatus     READY"
+                  card.typeface = mono
+                  card.textSize = 13f
+                  card.setTextColor(Color.WHITE)
+                  card.setLineSpacing(dp(8).toFloat(), 1f)
+                  card.setPadding(dp(18), dp(20), dp(18), dp(20))
+                  card.background = bg("#101010")
+                  root.addView(
+                      card,
+                      LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT
+                      )
+                  )
+
+                  space(24)
+                  button("▶  LAUNCH", true) { openSite("pixuniverse.fun") }
+                  space(12)
+                  button("EXPORT ZIP (KIWI)") { saveExtension() }
+                  space(12)
+                  button("LOG OUT") {
+                      prefs.edit().putBoolean("auth", false).apply()
+                      showLogin()
+                  }
+                  space(30)
+                  label("Celestial Recode • v$VERSION", 12f, "#666666")
+              }
+
+              private fun injectTab() {
+                  label("INJECT", 22f, bold = true)
+                  space(6)
+                  label("celestial@recode:~\$ inject --site", 12f, "#909090")
+                  space(6)
+                  label("Pick a site: it opens with Celestial injected", 12f, "#909090")
+                  space(26)
+
+                  for ((host, title) in SITES) {
+                      button("$title  ·  $host", host == "pixuniverse.fun") { openSite(host) }
+                      space(12)
+                  }
+
+                  space(24)
+                  label("Celestial Recode • v$VERSION", 12f, "#666666")
+              }
+
+              private fun openSite(host: String) {
+                  val i = Intent(this, BrowserActivity::class.java)
+                  i.putExtra(BrowserActivity.EXTRA_URL, "https://$host/")
+                  startActivity(i)
+              }
+
+              private fun saveExtension() {
+                  val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                  intent.addCategory(Intent.CATEGORY_OPENABLE)
+                  intent.type = "application/zip"
+                  intent.putExtra(Intent.EXTRA_TITLE, "Celestial-Recode-$VERSION.zip")
+                  startActivityForResult(intent, SAVE_EXTENSION)
+              }
+
+              @Deprecated("Legacy activity result API")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode != SAVE_EXTENSION || resultCode != RESULT_OK) return
+                  val uri = data?.data ?: return
+                  try {
+                      assets.open("extension.zip").use { input ->
+                          val out = contentResolver.openOutputStream(uri) ?: error("no stream")
+                          out.use { input.copyTo(it) }
+                      }
+                      message("Saved")
+                  } catch (e: Exception) {
+                      message("Failed to save")
+                  }
+              }
+
+              private fun message(value: String) {
+                  Toast.makeText(this, value, Toast.LENGTH_SHORT).show()
+              }
+          }
+          ENDOFFILE
+          mkdir -p "proj/app/src/main/java/com/celestial/recode"
+          cat > "proj/app/src/main/java/com/celestial/recode/BrowserActivity.kt" <<'ENDOFFILE'
+          package com.celestial.recode
+
+          import android.annotation.SuppressLint
+          import android.app.Activity
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.webkit.CookieManager
+          import android.webkit.JavascriptInterface
+          import android.webkit.ValueCallback
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
+          import android.webkit.WebSettings
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.webkit.WebViewCompat
+          import androidx.webkit.WebViewFeature
+          import java.io.ByteArrayInputStream
+
+          /** Встроенный браузер: открывает сайт и внедряет в него расширение Celestial. */
+          class BrowserActivity : Activity() {
+
+              companion object {
+                  const val EXTRA_URL = "url"
+                  const val CHOOSE_FILE = 202
+                  val HOSTS = listOf("pixuniverse.fun", "pixelplanet.fun", "pixmap.fun", "pixelya.fun")
+
+                  fun isAllowedHost(host: String?): Boolean {
+                      if (host == null) return false
+                      return HOSTS.any { host == it || host.endsWith(".$it") }
+                  }
+              }
+
+              private lateinit var web: WebView
+              private var shim = ""
+              private var startScript = ""
+              private var contentScript = ""
+              private var docStartOk = false
+              private var fileCallback: ValueCallback<Array<Uri>>? = null
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun mimeOf(name: String): String {
+                  return when (name.substringAfterLast('.').lowercase()) {
+                      "js" -> "text/javascript"
+                      "css" -> "text/css"
+                      "woff2" -> "font/woff2"
+                      "png" -> "image/png"
+                      "json" -> "application/json"
+                      else -> "application/octet-stream"
+                  }
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = Color.BLACK
+                  window.navigationBarColor = Color.BLACK
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+                  ExtensionStore.load(this)
+                  shim = assets.open("celestial_shim.js").bufferedReader().use { it.readText() }
+                  startScript = shim + "\n;(function(){try{\n" +
+                          ExtensionStore.text("inject.js") + "\n}catch(e){}})();"
+                  contentScript = "(function(){if(window.__celContent)return;window.__celContent=true;try{\n" +
+                          ExtensionStore.text("content.js") + "\n}catch(e){console.error(e);}})();"
+
+                  web = WebView(this)
+                  web.setBackgroundColor(Color.BLACK)
+
+                  val s = web.settings
+                  s.javaScriptEnabled = true
+                  s.domStorageEnabled = true
+                  s.mediaPlaybackRequiresUserGesture = false
+                  s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                  s.allowFileAccess = false
+
+                  CookieManager.getInstance().setAcceptCookie(true)
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+
+                  web.addJavascriptInterface(Bridge(), "CelBridge")
+
+                  // inject.js должен выполниться до скриптов сайта.
+                  if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                      val origins = HOSTS.flatMap { listOf("https://$it", "https://*.$it") }.toSet()
+                      WebViewCompat.addDocumentStartJavaScript(web, startScript, origins)
+                      docStartOk = true
+                  }
+
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                          if (!request.isForMainFrame) return false
+                          if (isAllowedHost(request.url.host)) return false
+                          try {
+                              startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                          } catch (e: Exception) {
+                          }
+                          return true
+                      }
+
+                      override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                          val path = request.url.path ?: return null
+                          if (!path.startsWith("/__celestial__/")) return null
+                          if (!isAllowedHost(request.url.host)) return null
+                          val name = path.removePrefix("/__celestial__/")
+                          val data = ExtensionStore.get(name)
+                              ?: return WebResourceResponse(
+                                  "text/plain", "utf-8", 404, "Not Found",
+                                  emptyMap(), ByteArrayInputStream(ByteArray(0))
+                              )
+                          return WebResourceResponse(
+                              mimeOf(name), null, 200, "OK",
+                              mapOf("Access-Control-Allow-Origin" to "*"),
+                              ByteArrayInputStream(data)
+                          )
+                      }
+
+                      override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                          super.onPageStarted(view, url, favicon)
+                          if (!docStartOk && isAllowedHost(Uri.parse(url ?: "").host)) {
+                              view.evaluateJavascript(startScript, null)
+                          }
+                      }
+
+                      override fun onPageFinished(view: WebView, url: String?) {
+                          super.onPageFinished(view, url)
+                          if (isAllowedHost(Uri.parse(url ?: "").host)) {
+                              view.evaluateJavascript(shim + "\n" + contentScript, null)
+                          }
+                      }
+                  }
+
+                  web.webChromeClient = object : WebChromeClient() {
+                      override fun onShowFileChooser(
+                          webView: WebView?,
+                          filePathCallback: ValueCallback<Array<Uri>>?,
+                          fileChooserParams: FileChooserParams?
+                      ): Boolean {
+                          if (filePathCallback == null || fileChooserParams == null) return false
+                          fileCallback?.onReceiveValue(null)
+                          fileCallback = filePathCallback
+                          return try {
+                              startActivityForResult(fileChooserParams.createIntent(), CHOOSE_FILE)
+                              true
+                          } catch (e: Exception) {
+                              fileCallback = null
+                              false
+                          }
+                      }
+                  }
+
+                  val frame = FrameLayout(this)
+                  frame.setBackgroundColor(Color.BLACK)
+                  frame.addView(
+                      web,
+                      FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                  )
+
+                  val col = LinearLayout(this)
+                  col.orientation = LinearLayout.VERTICAL
+                  col.alpha = 0.75f
+                  fun btnParams(): LinearLayout.LayoutParams {
+                      val p = LinearLayout.LayoutParams(dp(44), dp(44))
+                      p.setMargins(dp(6), dp(6), dp(6), dp(6))
+                      return p
+                  }
+                  col.addView(floatBtn("≡") { toggleMenu() }, btnParams())
+                  col.addView(floatBtn("⟳") { web.reload() }, btnParams())
+                  col.addView(floatBtn("✕") { finish() }, btnParams())
+                  frame.addView(
+                      col,
+                      FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.START or Gravity.BOTTOM
+                      )
+                  )
+
+                  setContentView(frame)
+
+                  var url = intent.getStringExtra(EXTRA_URL) ?: "https://pixuniverse.fun/"
+                  if (!isAllowedHost(Uri.parse(url).host)) url = "https://pixuniverse.fun/"
+                  web.loadUrl(url)
+              }
+
+              private fun floatBtn(label: String, action: () -> Unit): TextView {
+                  val t = TextView(this)
+                  t.text = label
+                  t.textSize = 18f
+                  t.gravity = Gravity.CENTER
+                  t.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                  t.setTextColor(Color.WHITE)
+                  val bg = GradientDrawable()
+                  bg.setColor(Color.parseColor("#CC000000"))
+                  bg.cornerRadius = dp(12).toFloat()
+                  bg.setStroke(dp(1), Color.parseColor("#555555"))
+                  t.background = bg
+                  t.setOnClickListener { action() }
+                  return t
+              }
+
+              private fun toggleMenu() {
+                  web.evaluateJavascript("window.__celToggle&&window.__celToggle()", null)
+              }
+
+              @Deprecated("Legacy activity result API")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == CHOOSE_FILE) {
+                      fileCallback?.onReceiveValue(
+                          WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+                      )
+                      fileCallback = null
+                  }
+              }
+
+              @Deprecated("Legacy back handling")
+              override fun onBackPressed() {
+                  if (web.canGoBack()) web.goBack() else super.onBackPressed()
+              }
+
+              override fun onDestroy() {
+                  web.destroy()
+                  super.onDestroy()
+              }
+
+              /** Мост JS ↔ приложение: хранилище расширения и сообщения. */
+              inner class Bridge {
+                  @JavascriptInterface
+                  fun get(keysJson: String): String = ExtStorage.get(this@BrowserActivity, keysJson)
+
+                  @JavascriptInterface
+                  fun set(key: String, valueJson: String) {
+                      ExtStorage.set(this@BrowserActivity, key, valueJson)
+                  }
+
+                  @JavascriptInterface
+                  fun remove(keysJson: String) {
+                      ExtStorage.remove(this@BrowserActivity, keysJson)
+                  }
+
+                  @JavascriptInterface
+                  fun message(json: String) {
+                      if (json.contains("\"type\":\"captcha\"")) {
+                          runOnUiThread {
+                              Toast.makeText(this@BrowserActivity, "CAPTCHA!", Toast.LENGTH_LONG).show()
+                          }
+                      }
+                  }
+              }
+          }
+          ENDOFFILE
+          mkdir -p "proj/app/src/main/java/com/celestial/recode"
+          cat > "proj/app/src/main/java/com/celestial/recode/ExtensionStore.kt" <<'ENDOFFILE'
+          package com.celestial.recode
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+          import java.net.URLDecoder
+          import java.net.URLEncoder
+          import java.util.zip.ZipInputStream
+
+          /** Файлы расширения из assets/extension.zip, читаются в память один раз. */
+          object ExtensionStore {
+              private var files: Map<String, ByteArray> = emptyMap()
+
+              @Synchronized
+              fun load(ctx: Context) {
+                  if (files.isNotEmpty()) return
+                  val m = HashMap<String, ByteArray>()
+                  ZipInputStream(ctx.assets.open("extension.zip")).use { z ->
+                      var e = z.nextEntry
+                      while (e != null) {
+                          if (!e.isDirectory) m[e.name] = z.readBytes()
+                          e = z.nextEntry
+                      }
+                  }
+                  // Если всё лежит внутри одной папки архива, убираем префикс.
+                  val marker = m.keys.firstOrNull { it == "content.js" || it.endsWith("/content.js") }
+                  val prefix = marker?.removeSuffix("content.js") ?: ""
+                  files = if (prefix.isEmpty()) m
+                  else m.filterKeys { it.startsWith(prefix) }.mapKeys { it.key.removePrefix(prefix) }
+              }
+
+              fun get(name: String): ByteArray? = files[name]
+
+              fun text(name: String): String = files[name]?.toString(Charsets.UTF_8) ?: ""
+          }
+
+          /** Замена chrome.storage.local: один файл на ключ в filesDir. */
+          object ExtStorage {
+              private fun dir(ctx: Context): File {
+                  val d = File(ctx.filesDir, "ext_storage")
+                  if (!d.exists()) d.mkdirs()
+                  return d
+              }
+
+              private fun fileFor(ctx: Context, key: String) =
+                  File(dir(ctx), URLEncoder.encode(key, "UTF-8"))
+
+              @Synchronized
+              fun get(ctx: Context, keysJson: String): String {
+                  return try {
+                      val d = dir(ctx)
+                      val names: List<String> = if (keysJson == "null") {
+                          (d.list() ?: emptyArray()).map { URLDecoder.decode(it, "UTF-8") }
+                      } else {
+                          val a = JSONArray(keysJson)
+                          (0 until a.length()).map { a.getString(it) }
+                      }
+                      val sb = StringBuilder("{")
+                      var first = true
+                      for (k in names) {
+                          val f = fileFor(ctx, k)
+                          if (!f.exists()) continue
+                          if (!first) sb.append(',')
+                          first = false
+                          sb.append(JSONObject.quote(k)).append(':').append(f.readText())
+                      }
+                      sb.append('}').toString()
+                  } catch (e: Exception) {
+                      "{}"
+                  }
+              }
+
+              @Synchronized
+              fun set(ctx: Context, key: String, valueJson: String) {
+                  try {
+                      fileFor(ctx, key).writeText(valueJson)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              @Synchronized
+              fun remove(ctx: Context, keysJson: String) {
+                  try {
+                      val a = JSONArray(keysJson)
+                      for (i in 0 until a.length()) {
+                          fileFor(ctx, a.getString(i)).delete()
+                      }
+                  } catch (e: Exception) {
+                  }
+              }
+          }
+          ENDOFFILE
+
+
+      - name: Add extension and icons
+        run: |
+          z=$(find . -maxdepth 1 -name "*.zip" | head -1)
+          if [ -z "$z" ]; then
+            echo "::error::Extension ZIP not found in repo root. Upload Celestial-recode-2_13_3.zip to the repo root."
+            exit 1
+          fi
+          mkdir -p proj/app/src/main/assets proj/app/src/main/res/drawable proj/app/src/main/res/mipmap-xxxhdpi
+          cp "$z" proj/app/src/main/assets/extension.zip
+          unzip -p "$z" icons/icon128.png > icon.png
+          pip install pillow numpy -q
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw
+          import numpy as np
+          R = "proj/app/src/main/res"
+          im = Image.open("icon.png").convert("RGBA")
+          a = np.array(im).astype(float)
+          m = a[..., :3].min(axis=2)
+          low = np.percentile(m, 40)
+          alpha = np.clip((m - (low + 35)) / (250 - (low + 35)), 0, 1)
+          out = np.zeros(a.shape, dtype=np.uint8)
+          out[..., :3] = 255
+          out[..., 3] = (alpha * a[..., 3]).astype(np.uint8)
+          logo = Image.fromarray(out, "RGBA").resize((512, 512), Image.LANCZOS)
+          b = np.array(logo)
+          y, x = np.ogrid[:512, :512]
+          b[..., 3] = np.where((x - 256) ** 2 + (y - 256) ** 2 <= (0.43 * 512) ** 2, b[..., 3], 0)
+          logo = Image.fromarray(b)
+          # logo inside the app
+          logo.resize((256, 256), Image.LANCZOS).save(R + "/drawable/celestial_logo.png")
+          # adaptive icon foreground (transparent), black background comes from the XML
+          fg = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+          l = logo.resize((310, 310), Image.LANCZOS)
+          fg.paste(l, (61, 61), l)
+          fg.save(R + "/mipmap-xxxhdpi/ic_launcher_foreground.png")
+          # legacy icon (Android 7): black rounded square
+          leg = Image.new("RGBA", (192, 192), (0, 0, 0, 0))
+          ImageDraw.Draw(leg).rounded_rectangle((0, 0, 191, 191), radius=40, fill=(0, 0, 0, 255))
+          l2 = logo.resize((150, 150), Image.LANCZOS)
+          leg.paste(l2, (21, 21), l2)
+          leg.save(R + "/mipmap-xxxhdpi/ic_launcher.png")
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build APK
+        working-directory: proj
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Celestial-Recode-1.24
+          path: proj/app/build/outputs/apk/release/*.apk
